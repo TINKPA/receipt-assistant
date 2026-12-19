@@ -4,7 +4,7 @@ The extraction agent reads a document; server code writes the ledger. This docum
 
 Status: live. Production has run `EXTRACTION_WRITER=server_apply` since the flip of 2026-11-19 and is in the watch window described under "Rollout". The legacy path, on which the agent writes the ledger itself through `psql`, is still in the image and is what the rollback returns to.
 
-`CLAUDE.md` keeps the operational side: the environment variables, what the boot and log lines mean, the commands that run each check, and the queries that read a run. Code comments cite sections of this file as `docs/server-writer.md, "<heading>"`. The headings are stable on purpose; rename one only together with the comments that cite it.
+[`extraction-ops.md`](extraction-ops.md) keeps the operational side (moved out of `CLAUDE.md` on 2026-12-18): the environment variables, what the boot and log lines mean, the commands that run each check, and the queries that read a run. Code comments cite sections of this file as `docs/server-writer.md, "<heading>"`. The headings are stable on purpose; rename one only together with the comments that cite it.
 
 ## Why the agent no longer writes SQL
 
