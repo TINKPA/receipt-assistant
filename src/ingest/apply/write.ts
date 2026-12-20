@@ -525,6 +525,7 @@ function decisionReport(d: ApplyDecision): Record<string, unknown> {
     same_total: v.sameTotal,
     card_conflict: v.cardConflict,
     hard_tuple: v.hardTuple,
+    issuer_pair: v.issuerPair,
     ...(v.misreadKey ? { misread_key: v.misreadKey } : {}),
     strong: v.strong,
   }));
@@ -578,13 +579,15 @@ export async function applyReceipt(tx: DbTx, c: ApplyContext): Promise<BranchRes
     record,
     phashTransactionIds: c.phashTransactionIds,
   });
-  const decision = decide(record, candidates);
+  const sender = c.source?.email?.from ?? null;
+  const decision = decide(record, candidates, sender);
 
   if (decision.action === "attach") {
     await tx.execute(sql`SELECT id FROM transactions WHERE id = ${decision.targetId}::uuid FOR UPDATE`);
     const again = decide(
       record,
       await findCandidates(tx, { workspaceId: ids.workspaceId, record, phashTransactionIds: c.phashTransactionIds }),
+      sender,
     );
     if (again.action !== "attach" || again.targetId !== decision.targetId) {
       throw new ApplyError(

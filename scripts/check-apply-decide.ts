@@ -61,6 +61,7 @@ import type { AccountCatalog, CatalogAccount } from "../src/ingest/apply/account
 import {
   decide,
   differsByOneCharacter,
+  emailIssuer,
   flagStoredForReview,
   type ApplyCandidate,
   type ApplyDecision,
@@ -194,6 +195,7 @@ function cand(over: Partial<ApplyCandidate> = {}): ApplyCandidate {
     id: "c-1",
     occurred_on: "2026-06-10",
     occurred_at: null,
+    senders: [],
     payee: "Another Shop",
     merchant_id: "m-other",
     merchant_brand_id: "another-shop",
@@ -459,6 +461,63 @@ function expectDecision(
     x.facts.occurred_at = null;
   });
   expectDecision("hard tuple fails (no time on the record) → uncertain", decide(noTime, [tuple()]), { action: "insert", verdict: "uncertain" });
+}
+
+// 2(iii). Two issuers, one payment (#291): Uber's trip receipt (paid with
+// PayPal) and PayPal's receipt for the same charge. No shared number, no
+// card on the merchant's side, different line totals.
+{
+  const r = rec((x) => {
+    x.identifiers = {};
+    x.payment = { method: "other" };
+  });
+  const uber = '"Uber Receipts" <noreply@mail.uber.com>';
+  const paypal = (over: Partial<ApplyCandidate> = {}) =>
+    sameBrand({
+      card_last4: "0207",
+      identifiers: { payment_id: "0L7406401P7487936" },
+      occurred_at: "2026-06-10T19:31:37.000Z",
+      native_total: 1234,
+      item_totals: [1234],
+      senders: ["service@paypal.com"],
+      matched_on: ["amount"],
+      ...over,
+    });
+  const d = decide(r, [paypal()], uber);
+  expectDecision("issuer pair: merchant email + processor email, same total, 1 min apart → attach", d, { action: "attach" });
+  check("decide: issuer pair: tiebreaker named", d.action === "attach" && d.tiebreaker === "issuer_pair", d.reason);
+  check("decide: emailIssuer cuts to two labels", emailIssuer(uber) === "uber.com" && emailIssuer("service@paypal.com") === "paypal.com");
+  check("decide: emailIssuer without an address is null", emailIssuer("Uber Receipts") === null && emailIssuer(null) === null);
+  for (const [why, over, sender] of [
+    ["no sender on the record", {}, null],
+    ["the same issuer", { senders: ["noreply@uber.com"] }, uber],
+    ["one of the candidate's documents from the record's issuer", { senders: ["service@paypal.com", "noreply@uber.com"] }, uber],
+    ["no email document on the candidate", { senders: [] }, uber],
+    ["more than 3 minutes apart", { occurred_at: "2026-06-10T19:34:41.000Z" }, uber],
+    ["no time on the candidate", { occurred_at: null }, uber],
+    ["another total", { native_total: 1235 }, uber],
+    ["another merchant", { merchant_brand_id: "another-shop", payee: "Another Shop", merchant_canonical_name: "Another Shop" }, uber],
+  ] as [string, Partial<ApplyCandidate>, string | null][]) {
+    expectDecision(`issuer pair fails (${why}) → insert`, decide(r, [paypal(over)], sender), { action: "insert" });
+  }
+  const carded = rec((x) => (x.identifiers = {}));
+  expectDecision("issuer pair fails (another card: 0000 vs 0207) → insert", decide(carded, [paypal()], uber), { action: "insert", verdict: "uncertain" });
+  const withId = rec((x) => {
+    x.identifiers = { payment_id: "9XX0000000000000" };
+    x.payment = { method: "other" };
+  });
+  expectDecision("issuer pair fails (identifier conflict) → distinct", decide(withId, [paypal()], uber), { action: "insert", verdict: "distinct" });
+  const noTimeIp = rec((x) => {
+    x.identifiers = {};
+    x.payment = { method: "other" };
+    x.facts.occurred_at = null;
+  });
+  expectDecision("issuer pair fails (no time on the record) → uncertain", decide(noTimeIp, [paypal()], uber), { action: "insert", verdict: "uncertain" });
+  expectDecision(
+    "issuer pair: two processor receipts at once → several strong, uncertain",
+    decide(r, [paypal(), paypal({ id: "c-2" })], uber),
+    { action: "insert", verdict: "uncertain", flagged: true },
+  );
 }
 
 // 2(ii). One identifier misread by one character: two readings of one
