@@ -27,4 +27,4 @@
  * misread-key attach (`decide.ts` rule 2 (ii)). From the first P4 A/B
  * trial on, no exceptions (docs/server-writer.md, "Versions").
  */
-export const APPLIER_VERSION = "1.0";
+export const APPLIER_VERSION = "1.1";

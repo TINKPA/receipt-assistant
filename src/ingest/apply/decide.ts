@@ -50,6 +50,22 @@
  *            purchase was booked twice until review. The attach flags the
  *            TARGET for review (`reviewFlag`), naming the key, so a person
  *            picks the right reading or books the second charge.
+ *        (iii) TWO ISSUERS, tiebreaker `issuer_pair` (#291): the same
+ *            total, no identifier conflict, no card conflict, both times
+ *            present and at most `ISSUER_PAIR_MAX_MINUTES` apart, and the
+ *            record's document comes from another email issuer than every
+ *            document of the candidate (sender domains, `emailIssuer`).
+ *            A merchant's receipt and the payment processor's receipt
+ *            for one checkout (Uber's trip email, paid with PayPal, and
+ *            PayPal's "your payment to Uber has been processed", funded by
+ *            a card) can never meet (i): neither prints the other's
+ *            number, the merchant never sees the funding card, and the
+ *            processor lists one line where the merchant lists the fare.
+ *            Two issuers describing the same amount at the same merchant
+ *            within minutes are two views of one payment. Two documents
+ *            of ONE issuer at the same minute could be two purchases, so
+ *            they still need (i); an unknown issuer on either side (a
+ *            photo, an upload without an envelope) never counts.
  *      Exactly one strong candidate: attach to it. More than one: insert,
  *      `uncertain`, flagged ("several candidates match").
  *
@@ -84,7 +100,7 @@
  *      branch 4). A flagged pair is recoverable; a wrong attach loses a
  *      purchase.
  *
- * Not in applier 1.0, each a measured `APPLIER_VERSION` bump later: a
+ * Applier 1.1 added rule 2(iii) (#291). Not in it, each a measured `APPLIER_VERSION` bump later: a
  * "different time of day means distinct" rule, brand matching by name or
  * domain, category reuse.
  */
@@ -106,6 +122,9 @@ export type CandidateSource = "amount" | "identifier" | "phash";
 /** One live transaction near the record, as `candidates.ts` reads it. */
 export interface ApplyCandidate extends DedupSide {
   occurred_at: string | null;
+  /** The email senders (`documents.source_meta.sender`) of its live
+   *  documents; empty when none is an email. */
+  senders: string[];
   /** `merchants.brand_id` of the candidate's merchant row. */
   merchant_brand_id: string | null;
   /** `metadata.merchant.canonical_name`. */
@@ -141,6 +160,8 @@ export interface CandidateVerdict {
   /** Both sides carry a card last-4, and they differ. */
   cardConflict: boolean;
   hardTuple: boolean;
+  /** Rule 2(iii): another email issuer, same total and time (#291). */
+  issuerPair: boolean;
   /** The one conflicting key rule 2(ii) reads as a misreading, or null. */
   misreadKey: IdentifierKey | null;
   strong: boolean;
@@ -173,7 +194,7 @@ export type ApplyDecision =
   | (DecisionBase & {
       action: "attach";
       targetId: string;
-      tiebreaker: "identifier" | "hard_tuple" | "hard_tuple_misread";
+      tiebreaker: "identifier" | "hard_tuple" | "hard_tuple_misread" | "issuer_pair";
       /** Why the TARGET must be flagged for review (rule 2(ii)), or null. */
       reviewFlag: string | null;
     })
@@ -321,6 +342,36 @@ function misreadEvidence(rec: DedupSide, c: DedupSide, key: IdentifierKey, match
   return values.size >= MISREAD_OTHER_KEYS_MIN && same.some((k) => PER_CHARGE_KEYS.includes(k));
 }
 
+/** Rule 2(iii): how far apart the two documents' times may be. A
+ *  processor stamps the second it charged; the merchant often prints only
+ *  the minute, and the charge can land in the next one. */
+export const ISSUER_PAIR_MAX_MINUTES = 3;
+
+/**
+ * Who issued an email, for rule 2(iii): the sender address's domain cut
+ * to its last two labels (`"Uber Receipts" <noreply@mail.uber.com>` →
+ * `uber.com`), lower-cased; null without an address. Coarse on purpose:
+ * cutting too much (two `co.uk` senders) only makes two issuers look like
+ * one, which withholds the attach, never grants it.
+ */
+export function emailIssuer(sender: string | null | undefined): string | null {
+  if (!sender) return null;
+  const m = sender.match(/@([A-Za-z0-9.-]+)/g);
+  if (!m) return null;
+  const host = m[m.length - 1]!.slice(1).toLowerCase().replace(/\.+$/, "");
+  const labels = host.split(".").filter((l) => l !== "");
+  if (labels.length < 2) return null;
+  return labels.slice(-2).join(".");
+}
+
+/** Whether two instants are at most `minutes` apart. */
+function withinMinutes(a: string, b: string, minutes: number): boolean {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return false;
+  return Math.abs(ta - tb) <= minutes * 60_000;
+}
+
 /** Whether two instants are the same to the minute. */
 function sameMinute(a: string, b: string): boolean {
   const ta = Date.parse(a);
@@ -336,7 +387,7 @@ function sameMultiset(a: readonly number[], b: readonly number[]): boolean {
   return x.every((v, i) => v === y[i]);
 }
 
-function judge(record: ExtractionV1, rec: DedupSide, c: ApplyCandidate): CandidateVerdict {
+function judge(record: ExtractionV1, rec: DedupSide, c: ApplyCandidate, issuer: string | null): CandidateVerdict {
   const merchant = record.merchant!;
   const facts = record.facts!;
   let sameMerchant: CandidateVerdict["sameMerchant"] = null;
@@ -369,6 +420,18 @@ function judge(record: ExtractionV1, rec: DedupSide, c: ApplyCandidate): Candida
     sameMultiset(recItems, c.item_totals);
   const identifierTiebreak = ids.matches.length > 0 && sameTotal && !cardConflict;
 
+  // Rule 2(iii): another issuer's document of the same payment (#291).
+  const candIssuers = c.senders.map(emailIssuer);
+  const issuerPair =
+    issuer !== null &&
+    candIssuers.length > 0 &&
+    candIssuers.every((i) => i !== null && i !== issuer) &&
+    sameTotal &&
+    !cardConflict &&
+    facts.occurred_at != null &&
+    c.occurred_at !== null &&
+    withinMinutes(facts.occurred_at, c.occurred_at, ISSUER_PAIR_MAX_MINUTES);
+
   // Rule 2(ii): one key one character off, everything else agreeing.
   const only = ids.conflicts.length === 1 ? ids.conflicts[0]! : null;
   const misreadKey = only !== null && hardTuple && !cardConflict && misreadEvidence(rec, c, only, ids.matches) ? only : null;
@@ -381,8 +444,10 @@ function judge(record: ExtractionV1, rec: DedupSide, c: ApplyCandidate): Candida
     sameTotal,
     cardConflict,
     hardTuple,
+    issuerPair,
     misreadKey,
-    strong: sameMerchant !== null && ((noConflict && (identifierTiebreak || hardTuple)) || misreadKey !== null),
+    strong:
+      sameMerchant !== null && ((noConflict && (identifierTiebreak || hardTuple || issuerPair)) || misreadKey !== null),
   };
 }
 
@@ -394,7 +459,12 @@ const hasConflict = (v: CandidateVerdict) => v.identifierConflicts.length > 0 &&
  * depend on their order except for which id
  * `near_dup_check.candidate_transaction_id` names first.
  */
-export function decide(record: ExtractionV1, candidates: readonly ApplyCandidate[]): ApplyDecision {
+export function decide(
+  record: ExtractionV1,
+  candidates: readonly ApplyCandidate[],
+  /** The email sender of the record's own document, or null (rule 2(iii)). */
+  sender: string | null = null,
+): ApplyDecision {
   if (!record.facts || !record.merchant) {
     throw new Error("decide: only a receipt record has a duplicate decision");
   }
@@ -476,7 +546,8 @@ export function decide(record: ExtractionV1, candidates: readonly ApplyCandidate
     };
   }
 
-  const verdicts = kept.map((c) => judge(record, rec, c));
+  const issuer = emailIssuer(sender);
+  const verdicts = kept.map((c) => judge(record, rec, c, issuer));
   const ids = verdicts.map((v) => v.id);
   const strong = verdicts.filter((v) => v.strong);
 
@@ -500,8 +571,14 @@ export function decide(record: ExtractionV1, candidates: readonly ApplyCandidate
         reason: `same merchant (${v.sameMerchant}), ${tuple}, ${others.join(", ")} match, and ${v.misreadKey} differs by one character`,
       };
     }
-    const tiebreaker = v.identifierMatches.length > 0 && v.sameTotal && !v.cardConflict ? "identifier" : "hard_tuple";
-    const evidence = tiebreaker === "identifier" ? `identifier match (${v.identifierMatches.join(", ")})` : tuple;
+    const tiebreaker =
+      v.identifierMatches.length > 0 && v.sameTotal && !v.cardConflict ? "identifier" : v.hardTuple ? "hard_tuple" : "issuer_pair";
+    const evidence =
+      tiebreaker === "identifier"
+        ? `identifier match (${v.identifierMatches.join(", ")})`
+        : tiebreaker === "hard_tuple"
+          ? tuple
+          : `a document from another issuer (${issuer}) with the same total within ${ISSUER_PAIR_MAX_MINUTES} minutes`;
     return {
       ...base,
       action: "attach",

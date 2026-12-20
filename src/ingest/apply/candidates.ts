@@ -30,8 +30,8 @@
  * At most 25, nearest `occurred_on` first (then oldest), each with what
  * `decide()` needs: the direction (`directionLateral`, shared with
  * reconcile), the native total in the record's currency, the identifiers,
- * card last-4, time, merchant brand and canonical name, and the live line
- * totals.
+ * card last-4, time, merchant brand and canonical name, the live line
+ * totals, and the email senders of its live documents (rule 2(iii)).
  */
 import { sql } from "drizzle-orm";
 import type { db } from "../../db/client.js";
@@ -98,6 +98,7 @@ interface CandidateRow {
   total: string | number;
   native_total: string | number | null;
   item_totals: (string | number)[] | null;
+  senders: string[] | null;
   matched_on: CandidateSource[];
   date_distance: number;
 }
@@ -175,6 +176,10 @@ export async function findCandidates(
            (SELECT array_agg(ti.line_total_minor ORDER BY ti.line_no)
               FROM transaction_items ti
              WHERE ti.transaction_id = t.id AND ti.retired_at IS NULL) AS item_totals,
+           (SELECT coalesce(array_agg(DISTINCT d.source_meta->>'sender'), '{}')
+              FROM document_links l JOIN documents d ON d.id = l.document_id
+             WHERE l.transaction_id = t.id AND d.deleted_at IS NULL
+               AND d.source_meta->>'sender' IS NOT NULL) AS senders,
            ids.matched_on,
            abs(t.occurred_on - ${on}::date) AS date_distance
       FROM ids
@@ -190,6 +195,7 @@ export async function findCandidates(
     id: r.id,
     occurred_on: r.occurred_on,
     occurred_at: r.occurred_at,
+    senders: r.senders ?? [],
     payee: r.payee,
     merchant_id: r.merchant_id,
     merchant_brand_id: r.merchant_brand_id,

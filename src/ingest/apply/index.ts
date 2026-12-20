@@ -658,9 +658,12 @@ export async function dryRun(p: {
     const candidates = (
       await findCandidates(tx, { workspaceId: p.workspaceId, record, phashTransactionIds: p.phashTransactionIds ?? [] })
     ).filter((c) => !exclude.has(c.id));
-    const decision = decide(record, candidates);
-    const doc = await tx.execute(sql`SELECT mime_type FROM documents WHERE id = ${p.documentId}::uuid`);
-    const mime = String((doc.rows[0] as { mime_type: string | null } | undefined)?.mime_type ?? "");
+    const doc = await tx.execute(
+      sql`SELECT mime_type, source_meta->>'sender' AS sender FROM documents WHERE id = ${p.documentId}::uuid`,
+    );
+    const docRow = doc.rows[0] as { mime_type: string | null; sender: string | null } | undefined;
+    const decision = decide(record, candidates, docRow?.sender ?? null);
+    const mime = String(docRow?.mime_type ?? "");
     const fingerprint = fingerprintFromDraft(record, draft, {
       ocrTextPresent: (rawText !== null && rawText.trim() !== "") || /rfc822|eml|html/i.test(mime),
     });
