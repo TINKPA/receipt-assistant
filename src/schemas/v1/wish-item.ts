@@ -188,8 +188,9 @@ export const WishItem = z
 
 export const CreateWishItemRequest = z
   .object({
-    title: Title,
-    /** Default `place` when `place_id` or `google_place_id` is sent, else `thing`. */
+    /** Required, except with `maps_url`: then it defaults to the place's name. */
+    title: Title.optional(),
+    /** Default `place` when `place_id`, `google_place_id` or `maps_url` is sent, else `thing`. */
     kind: WishKind.optional(),
     /** A place the ledger already has. */
     place_id: Uuid.optional(),
@@ -197,6 +198,11 @@ export const CreateWishItemRequest = z
      *  and sets `place_id`. A place wish sent with neither is matched by
      *  its title (Google Find Place); `capture.place_match` says how. */
     google_place_id: GooglePlaceId.optional(),
+    /** A Google Maps link to the place, instead of its id: the page's
+     *  address, or the short link the app shares. The place it names is
+     *  stored and linked; it is also kept as `source_url` unless one is
+     *  sent. */
+    maps_url: HttpUrl.optional(),
     source_url: HttpUrl.optional(),
     product_id: Uuid.optional(),
     notes: Notes.optional(),

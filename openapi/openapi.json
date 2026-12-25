@@ -2757,6 +2757,11 @@
             "description": "A Google place id (`ChIJ…`), as place search returns it.",
             "example": "ChIJN1t_tDeuEmsRUsoyG83frY4"
           },
+          "maps_url": {
+            "type": "string",
+            "maxLength": 2000,
+            "format": "uri"
+          },
           "source_url": {
             "type": "string",
             "maxLength": 2000,
@@ -2802,9 +2807,6 @@
             "additionalProperties": {}
           }
         },
-        "required": [
-          "title"
-        ],
         "additionalProperties": false
       },
       "UpdateWishItemRequest": {
@@ -8761,7 +8763,7 @@
         "tags": [
           "wish-items"
         ],
-        "description": "A wish sent with `place_id` or `google_place_id` and no `kind` is a place wish. A place wish can name its place by `place_id` (a place the ledger has) or `google_place_id` (one picked from `GET /v1/wish-items/place-search`, stored by the server). A place wish sent with neither is matched by its title with Google Find Place before the answer, biased to the workspace's usual area; a miss leaves it unmatched, with the reason in `capture.place_match.error`. Only a found place inside the workspace's usual area (50 km around its purchases) whose name carries the title is linked; anything else (another name, another region, or a workspace with too few purchases to have an area) is offered as `place_suggestion`. A found place outside the area whose name does not carry the whole title is offered only when it shares the title's words and the rest of the title is in its address (`El Farolito Mission District` → Taquería El Farolito, Mission St), after any branch inside the area that carries the title's first word; one named for somewhere else (`Sugarfish Little Tokyo` → SUGARFISH Little Italy, San Diego, with no branch in the area) or whose name shares nothing with the title is not offered at all. A wish that gets a place or a product is checked against the ledger at once: a live purchase there on or after the day the wish was made converts it.",
+        "description": "A wish sent with `place_id` or `google_place_id` and no `kind` is a place wish. A place wish can name its place by `place_id` (a place the ledger has) or `google_place_id` (one picked from `GET /v1/wish-items/place-search`, stored by the server) or `maps_url` (a Google Maps link, short or full: the place it names, and `title` may then be left out; a link that names no one place is a 422, never a guess). A place wish sent with none of them is matched by its title with Google Find Place before the answer, biased to the workspace's usual area; a miss leaves it unmatched, with the reason in `capture.place_match.error`. Only a found place inside the workspace's usual area (50 km around its purchases) whose name carries the title is linked; anything else (another name, another region, or a workspace with too few purchases to have an area) is offered as `place_suggestion`. A found place outside the area whose name does not carry the whole title is offered only when it shares the title's words and the rest of the title is in its address (`El Farolito Mission District` → Taquería El Farolito, Mission St), after any branch inside the area that carries the title's first word; one named for somewhere else (`Sugarfish Little Tokyo` → SUGARFISH Little Italy, San Diego, with no branch in the area) or whose name shares nothing with the title is not offered at all. A wish that gets a place or a product is checked against the ledger at once: a live purchase there on or after the day the wish was made converts it.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -8786,7 +8788,7 @@
             "$ref": "#/components/responses/BadRequest"
           },
           "422": {
-            "description": "Validation failed (also: Google has no such `google_place_id`)",
+            "description": "Validation failed (also: Google has no such `google_place_id`, or `maps_url` is not a link to one place)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8796,7 +8798,7 @@
             }
           },
           "502": {
-            "description": "Google failed while fetching the picked place",
+            "description": "Google failed while fetching the picked place or opening `maps_url`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8806,7 +8808,7 @@
             }
           },
           "503": {
-            "description": "`google_place_id` sent, and the server has no Google Maps key",
+            "description": "`google_place_id` or `maps_url` sent, and the server has no Google Maps key",
             "content": {
               "application/problem+json": {
                 "schema": {
