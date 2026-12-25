@@ -25,6 +25,8 @@ import {
   TextSearchError,
   TextSearchKeyMissing,
 } from "../google/text-search.js";
+import { canonicalPlace, MapsLinkError, placeIdFromMapsLink } from "../google/maps-link.js";
+import { GooglePlacesApiKeyMissing, GooglePlacesError } from "../google/places-fetch.js";
 import { resolveStoredFile, sendStoredFile, setStoredImageHeaders, storedImageEtag } from "../http/files.js";
 import { metadataPatchSet } from "../projection/metadata-patch.js";
 import { parseOrThrow } from "../http/validate.js";
@@ -284,6 +286,36 @@ async function placeFromGoogleId(googlePlaceId: string): Promise<string> {
   }
 }
 
+/** The place a pasted Google Maps link names, or the HTTP answer for why
+ *  not. Never a guess: a link that names no one place is a 422. */
+async function placeFromMapsUrl(link: string): Promise<{ google_place_id: string; name: string | null }> {
+  const refuse = (code: string, message: string) => new ValidationProblem([{ path: "maps_url", code, message }]);
+  try {
+    return await canonicalPlace(await placeIdFromMapsLink(link));
+  } catch (err) {
+    if (err instanceof MapsLinkError) {
+      switch (err.problem) {
+        case "not_maps":
+          throw refuse("not_maps_link", "That is not a Google Maps link. Paste one from Google Maps, or type the name.");
+        case "no_place":
+          throw refuse("no_place_in_link", "That link does not point to one place. Open the place in Google Maps and copy its link, or type the name.");
+        case "dead_link":
+          throw refuse("dead_link", "That short link leads nowhere. Copy it again from Google Maps, or type the name.");
+        case "unreachable":
+          throw new HttpProblem(502, "google-places-upstream", "Google Maps link could not be opened", "Google did not answer for that link; try again.");
+      }
+    }
+    if (err instanceof GooglePlacesApiKeyMissing) {
+      throw new HttpProblem(503, "google-places-unavailable", "Place lookup is not configured", "The server has no Google Maps key.");
+    }
+    if (err instanceof GooglePlacesError && (err.status === 404 || (err.status === 400 && !/api[ _]?key/i.test(err.body)))) {
+      throw refuse("not_found", "Google no longer has the place in that link.");
+    }
+    console.warn(`[wish] maps link lookup failed: ${err instanceof Error ? err.name : "unknown error"}`);
+    throw new HttpProblem(502, "google-places-upstream", "Google place fetch failed", "Fetching the place from Google failed; try again.");
+  }
+}
+
 // ── GET /v1/wish-items/place-search ────────────────────────────────────
 //
 // Candidates for a person to pick from when the automatic match was wrong
@@ -507,12 +539,21 @@ wishItemsRouter.post(
       if (body.place_id && body.google_place_id) {
         throw new ValidationProblem([{ path: "google_place_id", code: "conflict", message: "Send place_id or google_place_id, not both" }]);
       }
+      if (body.maps_url && (body.place_id || body.google_place_id || body.kind === "thing")) {
+        throw new ValidationProblem([{ path: "maps_url", code: "conflict", message: "maps_url names a place wish's place: not with place_id, google_place_id or kind thing" }]);
+      }
+      if (!body.title && !body.maps_url) {
+        throw new ValidationProblem([{ path: "title", code: "required", message: "Send a title (only maps_url can stand in for it)" }]);
+      }
       if (body.place_id) await assertPlaceExists(body.place_id);
+      const linked = body.maps_url ? await placeFromMapsUrl(body.maps_url) : null;
+      const googlePlaceId = body.google_place_id ?? linked?.google_place_id;
+      const title = body.title ?? linked?.name?.slice(0, 300) ?? "Unnamed place";
       // A place sent without a kind is a place wish: as a thing wish its
       // place would never be matched by a visit.
-      const kind = body.kind ?? (body.place_id || body.google_place_id ? "place" : "thing");
+      const kind = body.kind ?? (body.place_id || googlePlaceId ? "place" : "thing");
       // A picked place is stored before the row, so a failure leaves no row.
-      const placeId = body.place_id ?? (body.google_place_id ? await placeFromGoogleId(body.google_place_id) : null);
+      const placeId = body.place_id ?? (googlePlaceId ? await placeFromGoogleId(googlePlaceId) : null);
       // A place wish typed in with only a name: match it now, as a capture
       // would. A miss leaves it unmatched with the reason on the row.
       // A name Google answers with another place is only a suggestion.
@@ -521,13 +562,13 @@ wishItemsRouter.post(
         // A bare name says nothing about where: only a place in the
         // workspace's own area is linked, anything else is a suggestion.
         const area = await workspaceArea(req.ctx.workspaceId);
-        placeMatch = await matchPlaceByText(body.title, "title", null, {
-          names: [body.title],
+        placeMatch = await matchPlaceByText(title, "title", null, {
+          names: [title],
           locationBias: area,
           requireInArea: area,
         });
-        if (placeMatch.error) console.warn(`[wish] typed place "${body.title.slice(0, 80)}" not linked: ${placeMatch.error}`);
-        else if (placeMatch.tentative) console.log(`[wish] typed place "${body.title.slice(0, 80)}" suggested, not linked: ${placeMatch.name ?? "?"}`);
+        if (placeMatch.error) console.warn(`[wish] typed place "${title.slice(0, 80)}" not linked: ${placeMatch.error}`);
+        else if (placeMatch.tentative) console.log(`[wish] typed place "${title.slice(0, 80)}" suggested, not linked: ${placeMatch.name ?? "?"}`);
       }
       const inserted = await db
         .insert(wishItems)
@@ -536,8 +577,8 @@ wishItemsRouter.post(
           productId: body.product_id ?? null,
           kind,
           placeId: placeId ?? placeMatch?.place_id ?? null,
-          sourceUrl: body.source_url ?? null,
-          title: body.title,
+          sourceUrl: body.source_url ?? body.maps_url ?? null,
+          title,
           notes: body.notes ?? null,
           targetPriceMinor: body.target_price_minor ?? null,
           currency: body.currency ?? "USD",
@@ -813,7 +854,8 @@ export function registerWishItemsOpenApi(registry: OpenAPIRegistry): void {
     description:
       "A wish sent with `place_id` or `google_place_id` and no `kind` is a place wish. " +
       "A place wish can name its place by `place_id` (a place the ledger has) or `google_place_id` (one picked from " +
-      "`GET /v1/wish-items/place-search`, stored by the server). A place wish sent with neither is matched by its title " +
+      "`GET /v1/wish-items/place-search`, stored by the server) or `maps_url` (a Google Maps link, short or full: the place it names, " +
+      "and `title` may then be left out; a link that names no one place is a 422, never a guess). A place wish sent with none of them is matched by its title " +
       "with Google Find Place before the answer, biased to the workspace's usual area; a miss leaves it unmatched, with the reason in " +
       "`capture.place_match.error`. Only a found place inside the workspace's usual area (50 km around its purchases) whose name carries " +
       "the title is linked; anything else (another name, another region, or a workspace with too few purchases to have an area) is offered " +
@@ -826,9 +868,9 @@ export function registerWishItemsOpenApi(registry: OpenAPIRegistry): void {
     },
     responses: {
       201: { description: "Created", content: { "application/json": { schema: WishItem } } },
-      422: { description: "Validation failed (also: Google has no such `google_place_id`)", content: problemContent },
-      502: { description: "Google failed while fetching the picked place", content: problemContent },
-      503: { description: "`google_place_id` sent, and the server has no Google Maps key", content: problemContent },
+      422: { description: "Validation failed (also: Google has no such `google_place_id`, or `maps_url` is not a link to one place)", content: problemContent },
+      502: { description: "Google failed while fetching the picked place or opening `maps_url`", content: problemContent },
+      503: { description: "`google_place_id` or `maps_url` sent, and the server has no Google Maps key", content: problemContent },
     },
   });
 
