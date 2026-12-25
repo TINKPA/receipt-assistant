@@ -18,6 +18,15 @@ App state is split across three host locations by data type. Each location is ch
 
 The sandbox stack mounts none of these. It has its own `test-postgres/`, `test-uploads/` and `test-claude/` beside them in `~/Developer/receipt-assistant-data/`; see "Sandbox stack".
 
+### Mail originals
+
+A mail that belongs to one of the owner's projects has its original in that project; the `.eml` under `uploads/` is then only a cache. `src/http/mail-original.ts` asks a read-only service on the host's loopback for the original by Message-ID (`MAIL_ORIGINALS_URL`, `MAIL_ORIGINALS_TOKEN` in `.env`; both empty = off; never set for the sandbox).
+
+- `/content` and `/rendered` show the original when there is one, else the stored file. Service down: the stored file; no stored file either: 503 `mail-original-unavailable`.
+- Re-extract and ingest retry need a file, so they put a deleted cache back first.
+- A receipt with no project has no original elsewhere: its stored file **is** the original. Never delete a stored file without checking that the service returns that Message-ID, and never without the owner's yes.
+- Check: `npx tsx scripts/check-mail-original.ts`.
+
 ### Why three locations (the four failure modes)
 
 1. **OrbStack / Docker named volumes are not durable.** Lost the entire ledger on 2026-05-09 to a stack-wide volume wipe (every named volume in this project recreated at the same instant — signature of `docker compose down -v` or OrbStack reset). Recovery from Time Machine was impossible: OrbStack sets `com.apple.metadata:com_apple_backup_excludeItem` on its 8 TB sparse `data.img.raw`, so TM has never backed it up. Only the raw images in `~/Desktop/RECEIPT/` survived. → Move durable data out of Docker-managed storage entirely.

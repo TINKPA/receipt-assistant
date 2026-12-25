@@ -44,6 +44,7 @@ import {
   sendWithRepresentationEtag,
 } from "../http/etag.js";
 import { resolveStoredFile, sendStoredFile } from "../http/files.js";
+import { readMailOriginal } from "../http/mail-original.js";
 import { parseOrThrow } from "../http/validate.js";
 import {
   getDocumentById,
@@ -198,6 +199,20 @@ documentsRouter.get(
     const { id } = parseOrThrow(IdOnlyParams, req.params);
     const doc = await getDocumentById(req.ctx.workspaceId, id);
     if (!doc) throw new NotFoundProblem("Document", id);
+
+    // An email whose original is kept in one of the owner's projects is
+    // read from there; the stored file is only a cache of it.
+    if (doc.kind === "receipt_email") {
+      const original = await readMailOriginal(getUploadDir(), doc);
+      if (original) {
+        res.setHeader("Content-Type", "message/rfc822");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Disposition", `inline; filename="${doc.id}.eml"`);
+        res.setHeader("ETag", original.etag);
+        res.end(original.bytes);
+        return;
+      }
+    }
     if (!doc.file_path) throw new NotFoundProblem("Document content", id);
 
     // Only a regular file under the uploads dir is ever streamed, even

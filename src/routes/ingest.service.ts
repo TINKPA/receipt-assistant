@@ -17,9 +17,11 @@
 import { and, eq, sql } from "drizzle-orm";
 import * as path from "path";
 import { readFile } from "fs/promises";
+import { ensureMailCache } from "../http/mail-original.js";
 import { db } from "../db/client.js";
 import { liveTransactions } from "../db/live.js";
 import { batches, ingests } from "../schema/index.js";
+import { documents } from "../schema/documents.js";
 import { newId } from "../http/uuid.js";
 import {
   NotFoundProblem,
@@ -31,6 +33,7 @@ import { enqueue, maybeCompleteBatch } from "../ingest/worker.js";
 import {
   uploadDocumentBytes,
   resolveUploadPath,
+  getUploadDir,
 } from "./documents.service.js";
 import {
   clampLimit,
@@ -988,6 +991,19 @@ export async function retryIngest(
   }
 
   const abs = resolveUploadPath(original.file_path);
+  // An email whose cached file was deleted gets it back from the original.
+  const [cached] = await db
+    .select({ id: documents.id, messageId: documents.messageId })
+    .from(documents)
+    .where(and(eq(documents.workspaceId, workspaceId), eq(documents.filePath, original.file_path)))
+    .limit(1);
+  if (cached?.messageId) {
+    await ensureMailCache(getUploadDir(), {
+      id: cached.id,
+      message_id: cached.messageId,
+      file_path: original.file_path,
+    });
+  }
   let bytes: Buffer;
   try {
     bytes = await readFile(abs);
