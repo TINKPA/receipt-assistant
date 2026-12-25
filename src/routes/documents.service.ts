@@ -24,6 +24,7 @@ import {
   NotFoundProblem,
 } from "../http/problem.js";
 import { resolveInside, resolveStoredFile } from "../http/files.js";
+import { ensureMailCache, readMailOriginal } from "../http/mail-original.js";
 import {
   defaultClaudeReExtractor,
   type ReExtractor,
@@ -386,14 +387,16 @@ export async function renderDocumentHtml(
       { document_id: id, kind: doc.kind, mime_type: doc.mime_type },
     );
   }
-  if (!doc.file_path) return null;
+  // The original in the owner's project first (http/mail-original.ts).
+  const original = isEmail ? await readMailOriginal(getUploadDir(), doc) : null;
+  if (!original && !doc.file_path) return null;
   // Same containment as GET /content: only a regular file under the
   // uploads dir is read, whatever the row's `file_path` says. The
   // sanitizer passes plain text through, so without this a row pointed
   // at any file the server can read would be returned as "HTML".
-  const absPath = await resolveStoredFile(getUploadDir(), doc.file_path);
-  if (!absPath) return null;
-  const raw = await readFile(absPath);
+  const absPath = original ? null : await resolveStoredFile(getUploadDir(), doc.file_path);
+  if (!original && !absPath) return null;
+  const raw = original ? original.bytes : await readFile(absPath!);
   if (isEmail) {
     const parsed = await simpleParser(raw);
     const body =
@@ -1422,6 +1425,7 @@ export async function reExtractDocument(
       mimeType: documents.mimeType,
       filePath: documents.filePath,
       ocrText: documents.ocrText,
+      messageId: documents.messageId,
       deletedAt: documents.deletedAt,
     })
     .from(documents)
@@ -1453,8 +1457,14 @@ export async function reExtractDocument(
   //     the containment check (`resolveStoredFile`): a `file_path` that
   //     leaves the uploads dir is "no file" here too, so the agent is
   //     never handed a path outside it to read.
+  //     An email whose cache was deleted gets it back from the original.
   const absPath = resolveUploadPath(doc.filePath);
-  if (!(await resolveStoredFile(getUploadDir(), doc.filePath))) {
+  const onDisk = await ensureMailCache(getUploadDir(), {
+    id: documentId,
+    message_id: doc.kind === "receipt_email" ? doc.messageId : null,
+    file_path: doc.filePath,
+  });
+  if (!onDisk) {
     throw new HttpProblem(
       422,
       "document-file-missing",

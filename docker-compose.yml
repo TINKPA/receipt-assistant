@@ -150,6 +150,13 @@ services:
       # the logo.dev tier when the secret key is unset.
       LOGODEV_PUBLISHABLE_KEY: ${LOGODEV_PUBLISHABLE_KEY:-}
       LOGODEV_SECRET_KEY: ${LOGODEV_SECRET_KEY:-}
+      # Where the original of an email that belongs to one of the owner's
+      # projects is read (src/http/mail-original.ts): a read-only service on
+      # the host's loopback, asked by Message-ID. Both empty turns it off and
+      # every file is read from /data. Never set for the sandbox: it would
+      # read real mail.
+      MAIL_ORIGINALS_URL: ${MAIL_ORIGINALS_URL:-}
+      MAIL_ORIGINALS_TOKEN: ${MAIL_ORIGINALS_TOKEN:-}
     volumes:
       # Uploaded receipt images = user content (PII). Lives in the outer
       # project's iCloud-synced docs root, so the user's own receipt corpus
