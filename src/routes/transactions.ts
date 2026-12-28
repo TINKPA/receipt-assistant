@@ -656,6 +656,11 @@ export function registerTransactionsOpenApi(registry: OpenAPIRegistry): void {
       ". A patch that would change or remove one is refused with 422 (violation code " +
       "`server_owned`); echoing a key back with its current value is a no-op and is accepted, " +
       "so a client may GET the object, change its own keys and PATCH the whole object back.\n\n" +
+      "**Where the original is kept.** For a document whose original is in one of the owner's " +
+      "projects, areas or Vault, a client sets `orbit_unit` (the project or area) and " +
+      "`mail_originals` (`[{message_id, path}]`) or, for a scan, photo, PDF or saved page, " +
+      "`file_originals` (`[{sha256, path}]`). The key finds the original; `path` is where it " +
+      "was when recorded. An array replaces the stored one, so send every entry.\n\n" +
       "Patching `payee`, `occurred_on` or `occurred_at` sets `metadata.user_edited.<field>`, " +
       "which keeps re-extract from overwriting the value.\n\n" +
       "A patch that changes nothing returns 200 without bumping `version`.",

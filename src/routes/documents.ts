@@ -44,7 +44,6 @@ import {
   sendWithRepresentationEtag,
 } from "../http/etag.js";
 import { resolveStoredFile, sendStoredFile } from "../http/files.js";
-import { readMailOriginal } from "../http/mail-original.js";
 import { parseOrThrow } from "../http/validate.js";
 import {
   getDocumentById,
@@ -59,6 +58,7 @@ import {
   renderDocumentHtml,
   extForMime,
   getUploadDir,
+  readDocumentOriginal,
   type DocumentKindValue,
 } from "./documents.service.js";
 
@@ -200,27 +200,28 @@ documentsRouter.get(
     const doc = await getDocumentById(req.ctx.workspaceId, id);
     if (!doc) throw new NotFoundProblem("Document", id);
 
-    // An email whose original is kept in one of the owner's projects is
+    // A document whose original is kept in one of the owner's projects is
     // read from there; the stored file is only a cache of it.
-    if (doc.kind === "receipt_email") {
-      const original = await readMailOriginal(getUploadDir(), doc);
-      if (original) {
-        res.setHeader("Content-Type", "message/rfc822");
-        res.setHeader("X-Content-Type-Options", "nosniff");
-        res.setHeader("Content-Disposition", `inline; filename="${doc.id}.eml"`);
-        res.setHeader("ETag", original.etag);
-        res.end(original.bytes);
-        return;
-      }
+    const original = await readDocumentOriginal(req.ctx.workspaceId, doc);
+    if (original && doc.kind === "receipt_email") {
+      res.setHeader("X-Document-Source", "original");
+      res.setHeader("Content-Type", "message/rfc822");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Disposition", `inline; filename="${doc.id}.eml"`);
+      res.setHeader("ETag", original.etag);
+      res.end(original.bytes);
+      return;
     }
-    if (!doc.file_path) throw new NotFoundProblem("Document content", id);
+    if (!original && !doc.file_path) throw new NotFoundProblem("Document content", id);
 
     // Only a regular file under the uploads dir is ever streamed, even
     // if the row's `file_path` says otherwise (see http/files.ts).
-    const absPath = await resolveStoredFile(getUploadDir(), doc.file_path);
-    if (!absPath) throw new NotFoundProblem("Document content", id);
+    const absPath = original ? null : await resolveStoredFile(getUploadDir(), doc.file_path);
+    if (!original && !absPath) throw new NotFoundProblem("Document content", id);
 
-    const ext = extForMime(doc.mime_type) ?? path.extname(doc.file_path).replace(/^\./, "");
+    res.setHeader("X-Document-Source", original ? "original" : "stored");
+    const storedExt = path.extname(doc.file_path ?? "").toLowerCase();
+    const ext = extForMime(doc.mime_type) ?? storedExt.replace(/^\./, "");
     const filename = ext ? `${doc.id}.${ext}` : doc.id;
 
     // /content streams the raw stored bytes. HTML/XML/SVG can execute
@@ -234,10 +235,9 @@ documentsRouter.get(
     // can't slip through. Images and PDFs are unchanged (rendered inline
     // by <img> / the PDF viewer). #137 security review.
     const baseMime = (doc.mime_type ?? "").split(";")[0]!.trim().toLowerCase();
-    const fileExt = path.extname(doc.file_path).toLowerCase();
     const isActiveContent =
       ["text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"].includes(baseMime) ||
-      [".html", ".htm", ".xhtml", ".svg", ".xml"].includes(fileExt);
+      [".html", ".htm", ".xhtml", ".svg", ".xml"].includes(storedExt);
     if (isActiveContent) {
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Type", "application/octet-stream");
@@ -247,7 +247,11 @@ documentsRouter.get(
       res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
     }
     res.setHeader("ETag", `"${doc.sha256}"`);
-    await sendStoredFile(res, absPath);
+    if (original) {
+      res.end(original.bytes);
+      return;
+    }
+    await sendStoredFile(res, absPath!);
   }),
 );
 
@@ -519,11 +523,23 @@ export function registerDocumentsOpenApi(registry: OpenAPIRegistry): void {
     method: "get",
     path: "/v1/documents/{id}/content",
     summary: "Stream document binary content",
+    description:
+      "A document that belongs to one of the owner's projects or areas has its original " +
+      "there, and that original is what is sent: an email is found by its Message-ID, any " +
+      "other file by its SHA-256 when a linked transaction names it in " +
+      "`metadata.file_originals` or when no stored file is left. Otherwise, and whenever " +
+      "the original cannot be asked for, the stored file is sent.",
     tags: ["documents"],
     request: { params: z.object({ id: Uuid }) },
     responses: {
       200: {
         description: "Raw file bytes",
+        headers: {
+          "X-Document-Source": {
+            description: "`original`: read from the owner's project, area or Vault. `stored`: this service's own file.",
+            schema: { type: "string", enum: ["original", "stored"] },
+          },
+        },
         content: {
           "application/octet-stream": {
             schema: { type: "string", format: "binary" },
@@ -531,6 +547,12 @@ export function registerDocumentsOpenApi(registry: OpenAPIRegistry): void {
         },
       },
       404: { description: "Not found", content: problemContent },
+      503: {
+        description:
+          "No stored file is left and the service that holds the original did not answer " +
+          "(`mail-original-unavailable`, `file-original-unavailable`). Retry later.",
+        content: problemContent,
+      },
     },
   });
 
@@ -556,6 +578,12 @@ export function registerDocumentsOpenApi(registry: OpenAPIRegistry): void {
         description:
           "Document has no HTML rendering (neither receipt_email nor " +
           "text/html); code document-not-renderable",
+        content: problemContent,
+      },
+      503: {
+        description:
+          "No stored file is left and the service that holds the original did not answer " +
+          "(`mail-original-unavailable`, `file-original-unavailable`). Retry later.",
         content: problemContent,
       },
     },

@@ -18,14 +18,20 @@ App state is split across three host locations by data type. Each location is ch
 
 The sandbox stack mounts none of these. It has its own `test-postgres/`, `test-uploads/` and `test-claude/` beside them in `~/Developer/receipt-assistant-data/`; see "Sandbox stack".
 
-### Mail originals
+### Originals kept outside
 
-A mail that belongs to one of the owner's projects has its original in that project; the `.eml` under `uploads/` is then only a cache. `src/http/mail-original.ts` asks a read-only service on the host's loopback for the original by Message-ID (`MAIL_ORIGINALS_URL`, `MAIL_ORIGINALS_TOKEN` in `.env`; both empty = off; never set for the sandbox).
+A document that belongs to one of the owner's projects or areas has its original there (or in the Vault, when two or more need it), whatever its form; the file under `uploads/` is then only a cache. `src/http/original.ts` asks a read-only service on the host's loopback for the original (`MAIL_ORIGINALS_URL`, `MAIL_ORIGINALS_TOKEN` in `.env`; both empty = off; never set for the sandbox). The names say "mail" because it began with mail.
 
-- `/content` and `/rendered` show the original when there is one, else the stored file. Service down: the stored file; no stored file either: 503 `mail-original-unavailable`.
+| Document | Key | Asked for |
+|---|---|---|
+| Email | Message-ID, `GET /mail/<id>` | Always |
+| Scan, photo, PDF, saved page | `documents.sha256`, `GET /file/<sha256>` | When a linked transaction names it in `metadata.file_originals`, or the stored file is gone |
+
+- A transaction records its unit in `metadata.orbit_unit` and each original in `metadata.mail_originals` (`[{message_id, path}]`) or `metadata.file_originals` (`[{sha256, path}]`), set by a client PATCH. The key finds the file; `path` is for people and goes stale when a unit is renamed or archived.
+- `/content` and `/rendered` show the original when there is one, else the stored file. Service down or still hashing: the stored file; no stored file either: 503 `mail-original-unavailable` / `file-original-unavailable`. `X-Document-Source: original|stored` on `/content` says which was sent.
 - Re-extract and ingest retry need a file, so they put a deleted cache back first.
-- A receipt with no project has no original elsewhere: its stored file **is** the original. Never delete a stored file without checking that the service returns that Message-ID, and never without the owner's yes.
-- Check: `npx tsx scripts/check-mail-original.ts`.
+- A document with no project has no original elsewhere: its stored file **is** the original. Never delete a stored file without checking that the service returns that key, and never without the owner's yes.
+- Check: `npx tsx scripts/check-original.ts`.
 
 ### Why three locations (the four failure modes)
 
