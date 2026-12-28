@@ -184,7 +184,7 @@ The reset keeps only boot scaffolding:
 
 ## Persistent data — three locations by category
 
-`/data` ← `~/Documents/10_Projects/2026_Dev_ReceiptAssistant/data/uploads/` (iCloud, "Keep Downloaded"; receipt images); Postgres ← `~/Developer/receipt-assistant-data/postgres/`; `/home/node/.claude` ← `~/Developer/receipt-assistant-data/claude/` (transcripts, inert OAuth escape hatch). **Do not collapse them back into one.** `data/uploads/` is the only kept copy of the originals: never prune, rename or move it.
+`/data` ← `~/Documents/10_Projects/2026_Dev_ReceiptAssistant/data/uploads/` (iCloud, "Keep Downloaded"; receipt images); Postgres ← `~/Developer/receipt-assistant-data/postgres/`; `/home/node/.claude` ← `~/Developer/receipt-assistant-data/claude/` (transcripts, inert OAuth escape hatch). **Do not collapse them back into one.** `data/uploads/` is the only kept copy of the originals: never prune, rename or move it. (A document of the owner's projects has its original there and only a cache here; the rule stands all the same: `docs/data-and-auth.md`, "Originals kept outside".)
 
 ### Why three locations (the four failure modes)
 

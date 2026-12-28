@@ -17,7 +17,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import * as path from "path";
 import { readFile } from "fs/promises";
-import { ensureMailCache } from "../http/mail-original.js";
+import { ensureCache } from "../http/original.js";
 import { db } from "../db/client.js";
 import { liveTransactions } from "../db/live.js";
 import { batches, ingests } from "../schema/index.js";
@@ -991,19 +991,19 @@ export async function retryIngest(
   }
 
   const abs = resolveUploadPath(original.file_path);
-  // An email whose cached file was deleted gets it back from the original.
+  // A cached file that was deleted is put back from the original.
   const [cached] = await db
-    .select({ id: documents.id, messageId: documents.messageId })
+    .select({
+      id: documents.id,
+      kind: documents.kind,
+      message_id: documents.messageId,
+      sha256: documents.sha256,
+      file_path: documents.filePath,
+    })
     .from(documents)
     .where(and(eq(documents.workspaceId, workspaceId), eq(documents.filePath, original.file_path)))
     .limit(1);
-  if (cached?.messageId) {
-    await ensureMailCache(getUploadDir(), {
-      id: cached.id,
-      message_id: cached.messageId,
-      file_path: original.file_path,
-    });
-  }
+  if (cached) await ensureCache(getUploadDir(), cached);
   let bytes: Buffer;
   try {
     bytes = await readFile(abs);

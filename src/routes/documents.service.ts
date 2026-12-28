@@ -24,7 +24,7 @@ import {
   NotFoundProblem,
 } from "../http/problem.js";
 import { resolveInside, resolveStoredFile } from "../http/files.js";
-import { ensureMailCache, readMailOriginal } from "../http/mail-original.js";
+import { ensureCache, readOriginal } from "../http/original.js";
 import {
   defaultClaudeReExtractor,
   type ReExtractor,
@@ -353,6 +353,25 @@ export const EMAIL_SANITIZE: sanitizeHtml.IOptions = {
 };
 
 /**
+ * The document's original from the owner's project, area or Vault, or
+ * `null` when this service's own file is the one to show
+ * (http/original.ts).
+ */
+export function readDocumentOriginal(workspaceId: string, doc: DocumentRow) {
+  return readOriginal(getUploadDir(), doc, async () => {
+    const named = await db.execute(sql`
+      SELECT 1
+        FROM document_links l
+        JOIN transactions t ON t.id = l.transaction_id
+       WHERE l.document_id = ${doc.id}
+         AND t.workspace_id = ${workspaceId}
+         AND t.metadata->'file_originals' @> ${JSON.stringify([{ sha256: doc.sha256 }])}::jsonb
+       LIMIT 1`);
+    return named.rows.length > 0;
+  });
+}
+
+/**
  * Decode + sanitize an HTML rendering of a document for the detail
  * page's "Original receipt / email" fold. Two renderable sources (#137):
  *   - `.eml` email (`kind = receipt_email`) → RFC822-decode, take the
@@ -387,8 +406,8 @@ export async function renderDocumentHtml(
       { document_id: id, kind: doc.kind, mime_type: doc.mime_type },
     );
   }
-  // The original in the owner's project first (http/mail-original.ts).
-  const original = isEmail ? await readMailOriginal(getUploadDir(), doc) : null;
+  // The original in the owner's project first (http/original.ts).
+  const original = await readDocumentOriginal(workspaceId, doc);
   if (!original && !doc.file_path) return null;
   // Same containment as GET /content: only a regular file under the
   // uploads dir is read, whatever the row's `file_path` says. The
@@ -1426,6 +1445,7 @@ export async function reExtractDocument(
       filePath: documents.filePath,
       ocrText: documents.ocrText,
       messageId: documents.messageId,
+      sha256: documents.sha256,
       deletedAt: documents.deletedAt,
     })
     .from(documents)
@@ -1457,11 +1477,13 @@ export async function reExtractDocument(
   //     the containment check (`resolveStoredFile`): a `file_path` that
   //     leaves the uploads dir is "no file" here too, so the agent is
   //     never handed a path outside it to read.
-  //     An email whose cache was deleted gets it back from the original.
+  //     A cache that was deleted is put back from the original.
   const absPath = resolveUploadPath(doc.filePath);
-  const onDisk = await ensureMailCache(getUploadDir(), {
+  const onDisk = await ensureCache(getUploadDir(), {
     id: documentId,
-    message_id: doc.kind === "receipt_email" ? doc.messageId : null,
+    kind: doc.kind,
+    message_id: doc.messageId,
+    sha256: doc.sha256,
     file_path: doc.filePath,
   });
   if (!onDisk) {
